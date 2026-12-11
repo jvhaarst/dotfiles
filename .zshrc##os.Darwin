@@ -31,14 +31,8 @@ alias brewski='brew update && sleep 10 && brew upgrade --greedy ;brew cleanup -s
 alias brew_update='brew update && for name in $(brew outdated --greedy --cask --json=v2 | jq --raw-output ".casks[].name");do APP=$(brew info --json=v2 $name | jq --raw-output ".casks[].name[]");COUNT=$(ps ux | grep "$APP" | grep -v grep | wc -l);[[ $COUNT -ne 0 ]] && APPS+=(${APP});done;brewski;for APP in $APPS;do open -a "${APP}";done'
 alias k='kubectl'
 # Show some system info (like linuxlogo)
-# Sometimes it hangs (on disk lookup), so we wrap it in timeout
-timeout --verbose 5 archey --logo-style retro
-
-# Show birthdays
-if [ -f /Users/jvhaarst/Dropbox/code/birthday/birthday/birthdays ]; then
-    echo
-    ~/bin/birthday -f /Users/jvhaarst/Dropbox/code/birthday/birthday/birthdays | sed $'s| in | in \t|' |column -s $'\t' -t 
-fi
+# fastfetch replaced archey (which could hang up to 5 s on its WAN IP / disk lookup)
+fastfetch
 
 # Prompt
 #https://scriptingosx.com/2019/07/moving-to-zsh-06-customizing-the-zsh-prompt/
@@ -61,25 +55,16 @@ if type brew &>/dev/null; then
 fi
 
 PATH=$PATH:${HOME}/bin
-# Iterm 2
-#source ~/.iterm2_shell_integration.zsh
+
 # krew
 export PATH="${KREW_ROOT:-$HOME/.krew}/bin:$PATH"
 
-#Initialize conda
-source .conda_initialize
-
-# oh my posh
-#eval "$(oh-my-posh --init --shell zsh --config "$(brew --prefix oh-my-posh)/themes/agnoster.omp.json")"
-
 #cargo  path
-PATH=$PATH:/Users/jvhaarst/.cargo/bin
+PATH=$PATH:$HOME/.cargo/bin
 
 #PATH="${PATH}:${HOME}/.krew/bin"
 PATH="${KREW_ROOT:-$HOME/.krew}/bin:$PATH"
 
-
-export PICO_SDK_PATH="/Users/jvhaarst/Google Drive/code/pico/pico-sdk"
 source /opt/homebrew/share/zsh-autosuggestions/zsh-autosuggestions.zsh
 
 export GIT_COMMITTER_NAME="Jan van Haarst"
@@ -94,23 +79,59 @@ source ~/.iterm2_shell_integration.zsh
 export LC_ALL=en_US.UTF-8
 export LC_CTYPE=en_US.UTF-8
 
-# >>> conda initialize >>>
-# !! Contents within this block are managed by 'conda init' !!
-__conda_setup="$('/opt/homebrew/Caskroom/miniforge/base/bin/conda' 'shell.zsh' 'hook' 2> /dev/null)"
-if [ $? -eq 0 ]; then
-    eval "$__conda_setup"
-else
-    if [ -f "/opt/homebrew/Caskroom/miniforge/base/etc/profile.d/conda.sh" ]; then
-        . "/opt/homebrew/Caskroom/miniforge/base/etc/profile.d/conda.sh"
-    else
-        export PATH="/opt/homebrew/Caskroom/miniforge/base/bin:$PATH"
-    fi
-fi
-unset __conda_setup
-
-if [ -f "/opt/homebrew/Caskroom/miniforge/base/etc/profile.d/mamba.sh" ]; then
-    . "/opt/homebrew/Caskroom/miniforge/base/etc/profile.d/mamba.sh"
-fi
-# <<< conda initialize <<<
 # FZF integration
 source <(fzf --zsh)
+
+# # Use Homebrew's ssh-agent instead of Apple's
+# if [ -z "$SSH_AGENT_PID" ] || ! ps -p "$SSH_AGENT_PID" > /dev/null 2>&1; then
+#     # Kill Apple's agent
+#     pkill -u $USER /usr/bin/ssh-agent 2>/dev/null
+#     # Start Homebrew's
+#     eval "$($(brew --prefix openssh)/bin/ssh-agent -s)"
+# fi
+
+alias fixkey='SSH_SK_PROVIDER=internal ssh-add ~/.ssh/id_ed25519_sk'
+
+export HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS=1
+
+# appmem: real memory use per app, summed over all of an app's processes.
+#   FOOTPRINT  physical footprint, what Activity Monitor and memory pressure count
+#   COMPR.     part of the footprint that is compressed or swapped out
+#   RESIDENT   RSS, what htop and ps show; leaves out compressed/swapped memory
+# Usage: appmem [rows]   (default 15)
+appmem() {
+  local rows=${1:-15}
+  awk -v rows="$rows" '
+    function mb(v,  u, n) {                # top prints 12K / 345M / 1.2G / 512B, maybe with +/-
+      sub(/[+-]$/, "", v); u = substr(v, length(v)); n = v + 0
+      if (u == "K") n /= 1024; else if (u == "G") n *= 1024; else if (u == "B") n /= 1048576
+      return n
+    }
+    NR == FNR {                            # ps: pid rss(KB) command
+      pid = $1; rss[pid] = $2 / 1024
+      sub(/^ *[0-9]+ +[0-9]+ /, ""); p = $0
+      if (match(p, /\/[^\/]+\.app\//)) app = substr(p, RSTART + 1, RLENGTH - 6)
+      else { n = split(p, parts, "/"); app = parts[n] }
+      name[pid] = app; next
+    }
+    /^PID/ { body = 1; next }
+    body && NF == 3 {                      # top: pid mem cmprs
+      app = ($1 in name) ? name[$1] : "?"
+      fp[app] += mb($2); cp[app] += mb($3); rs[app] += rss[$1]; np[app]++
+      tf += mb($2); tc += mb($3); tr += rss[$1]
+    }
+    END {
+      printf "%-30s %10s %10s %10s %6s\n", "APP", "FOOTPRINT", "COMPR.", "RESIDENT", "PROCS"
+      cmd = "sort -t\"\t\" -k2 -rn | head -n " rows
+      for (k in fp) printf "%s\t%d\t%d\t%d\t%d\n", k, fp[k], cp[k], rs[k], np[k] | cmd
+      close(cmd)
+      printf "%-30s %7d MB %7d MB %7d MB\n", "TOTAL", tf, tc, tr
+    }
+  ' <(ps -axo pid=,rss=,comm=) <(top -l 1 -o mem -n 5000 -stats pid,mem,cmprs) |
+    awk -F'\t' 'NF == 5 { printf "%-30.30s %7d MB %7d MB %7d MB %6d\n", $1, $2, $3, $4, $5; next } { print }'
+}
+
+# Machine-class specific settings: ~/.config/zsh/local.zsh is a yadm alternate
+# of local.zsh##class.work or local.zsh##class.personal (set with
+# `yadm config local.class work|personal`, then `yadm alt`).
+[[ -r ~/.config/zsh/local.zsh ]] && source ~/.config/zsh/local.zsh

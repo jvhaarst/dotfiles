@@ -1,0 +1,40 @@
+# Work machines only (yadm class "work"). Sourced at the end of ~/.zshrc.
+
+# >>> mamba initialize >>>
+# !! Contents within this block are managed by 'mamba shell init' !!
+export MAMBA_EXE='/opt/homebrew/bin/mamba';
+export MAMBA_ROOT_PREFIX='/opt/homebrew/Caskroom/miniforge/base';
+__mamba_setup="$("$MAMBA_EXE" shell hook --shell zsh --root-prefix "$MAMBA_ROOT_PREFIX" 2> /dev/null)"
+if [ $? -eq 0 ]; then
+    eval "$__mamba_setup"
+else
+    alias mamba="$MAMBA_EXE"  # Fallback on help from mamba activate
+fi
+unset __mamba_setup
+# <<< mamba initialize <<<
+
+# >>> claude-split >>>
+# Two Claude profiles with separate logins and one shared config core.
+#
+# The shared MCP list reaches a profile two ways: claude-sync-mcp.sh writes it
+# into that profile's .claude.json (this is what the Desktop GUI and the VS Code
+# extension read), and --mcp-config loads it directly so the terminal never
+# depends on the sync having run. Set this to 0 if `/mcp` ever shows a server
+# twice; the sync alone is enough.
+CLAUDE_SPLIT_MCP_FLAG=1
+
+_claude_split_launch() {
+  local dir="$1"; shift
+  export CLAUDE_CONFIG_DIR="$dir"
+  "$HOME/.claude-shared/bin/claude-sync-mcp.sh" "$dir" >/dev/null 2>&1 || true
+  if [ "$CLAUDE_SPLIT_MCP_FLAG" = "1" ] && [ -f "$HOME/.claude-shared/mcp-servers.json" ]; then
+    command claude --mcp-config "$HOME/.claude-shared/mcp-servers.json" "$@"
+  else
+    command claude "$@"
+  fi
+}
+
+# Subshells, so the exported CLAUDE_CONFIG_DIR does not leak into your shell.
+claude-work()     { ( _claude_split_launch "$HOME/.claude-work" "$@" ) }
+claude-personal() { ( _claude_split_launch "$HOME/.claude-personal" "$@" ) }
+# <<< claude-split <<<
